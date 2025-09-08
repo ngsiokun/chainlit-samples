@@ -1,0 +1,12 @@
+# Environment Variables Template
+# Copy this to .env file and fill in your actual values
+
+# OpenAI API Configuration
+OPENAI_API_KEY=your_openai_api_key_here
+
+# Qdrant Vector Database Configuration
+QDRANT_PATH=./qdrant_data
+QDRANT_COLLECTION=default
+
+# Optional: Disable symlink warnings on Windows
+HF_HUB_DISABLE_SYMLINKS_WARNING=1

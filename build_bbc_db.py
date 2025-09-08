@@ -28,12 +28,12 @@ logging.basicConfig(level=logging.INFO)
 # Vector Database and Embedding Configuration
 # ==============================================================================
 # Initialize Qdrant client for vector storage
-client = QdrantClient(path=os.getenv('QDRANT_PATH'))
+client = QdrantClient(path=os.getenv('QDRANT_PATH', './qdrant_data'))
 
 # Configure embedding model for converting text to vectors
 embed_model = HuggingFaceEmbedding(
     model_name="BAAI/bge-small-en-v1.5",  # Efficient English embedding model
-    device="mps",  # Use Metal Performance Shaders on Mac (change to "cuda" for GPU)
+    device="cpu",  # Use CPU for Windows compatibility
     embed_batch_size=10,  # Process embeddings in batches
 )
 
@@ -88,7 +88,7 @@ def rebuild_index(client: QdrantClient):
     documents = [Document(text=t) for t in articles]
     
     # Set up vector store and storage context
-    vector_store = QdrantVectorStore(client=client, collection_name=os.getenv('QDRANT_COLLECTION'))
+    vector_store = QdrantVectorStore(client=client, collection_name=os.getenv('QDRANT_COLLECTION', 'default'))
     storage_context = StorageContext.from_defaults(vector_store=vector_store)
     
     # Create and return the vector index
@@ -103,9 +103,10 @@ def rebuild_index(client: QdrantClient):
 # Main Execution
 # ==============================================================================
 # Check if collection exists and rebuild if necessary
-if not client.collection_exists(os.getenv('QDRANT_COLLECTION')):
-    logging.info(f"Collection {os.getenv('QDRANT_COLLECTION')} does not exist, rebuilding index...")
+collection_name = os.getenv('QDRANT_COLLECTION', 'default')
+if not client.collection_exists(collection_name):
+    logging.info(f"Collection '{collection_name}' does not exist, rebuilding index...")
     index = rebuild_index(client)
-    logging.info(f"Successfully rebuilt the index for collection {os.getenv('QDRANT_COLLECTION')}.")
+    logging.info(f"Successfully rebuilt the index for collection '{collection_name}'.")
 else:
-    logging.info(f"Collection {os.getenv('QDRANT_COLLECTION')} already exists.")
+    logging.info(f"Collection '{collection_name}' already exists.")

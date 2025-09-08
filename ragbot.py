@@ -1,63 +1,35 @@
 # ==============================================================================
 # RAG-based News Agent with PydanticAI and LlamaIndex
 # ==============================================================================
-# This script demonstrates how to build a Retrieval-Augmented Generation (RAG)
-# system that combines PydanticAI agents with LlamaIndex for document retrieval.
-# The agent can search through BBC news articles to answer questions about
-# current events and news topics.
+# Simplified RAG bot that searches BBC news articles to answer questions
 
-# Core PydanticAI imports for building intelligent agents
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models.openai import OpenAIModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-# Vector database and retrieval components
-from qdrant_client import QdrantClient  # Vector database client
+from qdrant_client import QdrantClient
 from llama_index.core import VectorStoreIndex, Settings
-from llama_index.embeddings.huggingface import HuggingFaceEmbedding  # Text embeddings
-from llama_index.vector_stores.qdrant import QdrantVectorStore  # Qdrant integration
-from llama_index.core.retrievers import BaseRetriever  # Base retriever interface
+from llama_index.embeddings.huggingface import HuggingFaceEmbedding
+from llama_index.vector_stores.qdrant import QdrantVectorStore
+from llama_index.core.retrievers import BaseRetriever
 
-# Standard library and utility imports
 from typing import List
-import httpx
-from dotenv import load_dotenv  # Environment variable management
+from dotenv import load_dotenv
 import os
-import base64
-import logfire  # Observability and logging
 from dataclasses import dataclass
 
-# Load environment variables from .env file
+# Load environment variables
 load_dotenv()
-
-# ==============================================================================
-# Observability Setup with Langfuse Integration
-# ==============================================================================
-# Configure tracing and monitoring for the agent's performance
-LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY")
-LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY")
-LANGFUSE_AUTH = base64.b64encode(f"{LANGFUSE_PUBLIC_KEY}:{LANGFUSE_SECRET_KEY}".encode()).decode()
- 
-# Set up OpenTelemetry exports to Langfuse for tracing
-os.environ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "https://us.cloud.langfuse.com/api/public/otel" # US data region
-os.environ["OTEL_EXPORTER_OTLP_HEADERS"] = f"Authorization=Basic {LANGFUSE_AUTH}"
-
-# Configure logfire for application monitoring
-logfire.configure(
-    service_name='henrys_chatbot',
-    # Sending to Logfire is on by default regardless of the OTEL env vars.
-    send_to_logfire=False,
-)
 
 # ==============================================================================
 # Language Model Configuration
 # ==============================================================================
-# Set up the LLM using Google's Gemini model via OpenRouter
+# Set up the LLM using OpenRouter (which provides access to various models)
 model = OpenAIModel(
-    'google/gemini-2.0-flash-lite-001',  # Fast and efficient Gemini model
+    'gpt-3.5-turbo',  # Using GPT-3.5-turbo via OpenRouter
     provider=OpenAIProvider(
-        base_url='https://openrouter.ai/api/v1',  # OpenRouter provides unified API access
-        api_key=os.getenv("OPENROUTER_API_KEY"),  # API key from environment
+        base_url='https://openrouter.ai/api/v1',  # OpenRouter API endpoint
+        api_key=os.getenv("OPENAI_API_KEY"),  # OpenRouter API key from environment
     ),
 )
 
@@ -65,12 +37,12 @@ model = OpenAIModel(
 # Vector Database and Embedding Setup
 # ==============================================================================
 # Initialize Qdrant client for vector storage and similarity search
-client = QdrantClient(path=os.getenv('QDRANT_PATH'))  # Local Qdrant instance
+client = QdrantClient(path=os.getenv('QDRANT_PATH', './qdrant_data'))  # Local Qdrant instance
 
 # Configure embedding model for converting text to vectors
 embed_model = HuggingFaceEmbedding(
     model_name="BAAI/bge-small-en-v1.5",  # Efficient English embedding model
-    device="mps",  # Use Metal Performance Shaders on Mac (change to "cuda" for GPU)
+    device="cpu",  # Use CPU for Windows compatibility
     embed_batch_size=10,  # Process embeddings in batches
 )
 
@@ -82,10 +54,12 @@ Settings.chunk_overlap = 50  # Overlap between chunks to maintain context
 # ==============================================================================
 # Vector Store and Retriever Initialization
 # ==============================================================================
-# Check if the vector collection exists and set up retriever
-if client.collection_exists(os.getenv('QDRANT_COLLECTION')):
+# Set up vector store and retriever
+collection_name = os.getenv('QDRANT_COLLECTION', 'default')
+
+if client.collection_exists(collection_name):
     # Connect to existing vector store collection
-    vector_store = QdrantVectorStore(client=client, collection_name=os.getenv('QDRANT_COLLECTION'))
+    vector_store = QdrantVectorStore(client=client, collection_name=collection_name)
     
     # Create vector index from existing collection
     index = VectorStoreIndex.from_vector_store(vector_store, embed_model=embed_model)
@@ -94,7 +68,7 @@ if client.collection_exists(os.getenv('QDRANT_COLLECTION')):
     retriever = index.as_retriever(similarity_top_k=5)  # Return top 5 most similar documents
 else:
     # Raise error if collection doesn't exist - you need to create it first
-    raise ValueError(f"Collection {os.getenv('QDRANT_COLLECTION')} does not exist")
+    raise ValueError(f"Collection '{collection_name}' does not exist. Please run the data ingestion script first.")
 
 # ==============================================================================
 # Agent Dependencies Definition
@@ -114,11 +88,10 @@ class RagDeps:
 # ==============================================================================
 # Create a specialized news agent with retrieval capabilities
 bbc_agent = Agent(
-    model=model,  # Use the configured Gemini model
+    model=model,  # Use the configured OpenAI model
     deps_type=RagDeps,  # Specify the dependency type for type safety
     # Define the agent's role and behavior
     system_prompt=(
-        'Please answer everything in Traditional Chinese.'
         'You are a news assistant that helps users find relevant news information. '
         'When users ask questions about current events, news, politics, sports, technology, '
         'business, entertainment, or any topic that would require up-to-date information, '
@@ -127,7 +100,6 @@ bbc_agent = Agent(
         'If the question is not related to news or current events (like general knowledge, '
         'personal advice, or simple calculations), answer directly without using the retriever. '
     ),
-    instrument=True,  # Enable instrumentation for observability
 )
 
 # ==============================================================================
@@ -137,26 +109,11 @@ bbc_agent = Agent(
 async def get_bbc_news(ctx: RunContext[RagDeps], query: str) -> List[str]:
     """Search for relevant BBC news articles based on a query.
     
-    Use this tool when users ask about current events, news, politics, economics,
-    international relations, business developments, or any topic that would benefit
-    from recent news information. This tool searches through a database of BBC news
-    articles to find the most relevant content.
-    
     Args:
         query: A search query describing the news topic or information needed.
-               Should be specific and use relevant keywords but keep it as full sentence.
-               (e.g., "Latest news about China and US trade tariff",
-               "What is the latest developement about Brexit negotiations", etc.). 
     
     Returns:
-        List[str]: A list of relevant news article excerpts or summaries that match
-                  the search query. Each item contains text content from BBC news articles.
-    
-    Examples of when to use this tool:
-    - "What's the latest on China-US trade relations?"
-    - "Tell me about recent climate change policies"
-    - "What happened in the UK elections?"
-    - "Any news about technology companies and AI regulation?"
+        List[str]: A list of relevant news article excerpts that match the search query.
     """
     # Use the retriever to find relevant documents based on the query
     results = ctx.deps.retriever.retrieve(query)
@@ -165,13 +122,14 @@ async def get_bbc_news(ctx: RunContext[RagDeps], query: str) -> List[str]:
     return [result.text for result in results]
 
 # ==============================================================================
-# Agent Execution Example
+# Main Execution
 # ==============================================================================
-# Create dependencies instance with the configured retriever
-deps = RagDeps(retriever=retriever)
-
-# Run the agent with a sample query about trade relations
-result_sync = bbc_agent.run_sync('Can you tell me the news about trading tariff between China and US?', deps=deps)
-
-# Display the agent's response
-print(result_sync.output)
+if __name__ == "__main__":
+    # Create dependencies instance with the configured retriever
+    deps = RagDeps(retriever=retriever)
+    
+    # Run the agent with a sample query
+    result_sync = bbc_agent.run_sync('What are the latest news about technology and AI?', deps=deps)
+    
+    # Display the agent's response
+    print(result_sync.output)
